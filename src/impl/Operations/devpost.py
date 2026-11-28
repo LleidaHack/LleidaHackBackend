@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi_sqlalchemy import db
 from pydantic import BaseModel, Field
 
-from src.impl.HackerGroup.model import HackerGroup
+from src.impl.HackerGroup.model import HackerGroup, HackerGroupUser
 from src.impl.Operations import ribo
 from src.impl.Operations import service as ops
 from src.impl.Operations.model import (
@@ -22,11 +22,15 @@ from src.impl.Operations.model import (
     OperationAudit,
     Presentation,
 )
+from src.impl.User.model import User
 from src.utils.JWTBearer import JWTBearer
 from src.utils.Token import BaseToken
 
 router = APIRouter(tags=["Event Operations"])
 MAX_ROWS = 2000
+# Internal row key for Devpost's variable team member emails; CSV text cannot
+# contain NUL, so it never collides with a header.
+MEMBER_EMAILS = "\x00member_emails"
 ALIASES = {
     "url": ["project url", "submission url", "devpost url", "url"],
     "title": ["project title", "project name", "title"],
@@ -49,7 +53,10 @@ ALIASES = {
         "team code",
         "teamid",
         "team id",
+        "team",
     ],
+    "email": ["submitter email", "email"],
+    "prizes": ["opt-in prizes"],
     "challenge": ["challenge", "repte", "reto"],
     "mlh": ["mlh", "participate in mlh"],
     "status": ["submission status", "status", "project status"],
@@ -129,11 +136,15 @@ def read_csv(body):
         for values in reader:
             if not any(v.strip() for v in values):
                 continue
+            members = []
             if variable_members and len(values) > member_index:
                 count = values[member_index].strip()
                 if re.fullmatch(r"[0-9]{1,4}", count) and len(values) == len(
                     headers
                 ) + 3 * int(count):
+                    members = values[
+                        member_index + 1 : member_index + 1 + 3 * int(count)
+                    ]
                     values = (
                         values[: member_index + 1]
                         + values[member_index + 1 + 3 * int(count) :]
@@ -146,7 +157,10 @@ def read_csv(body):
                 raise HTTPException(
                     422, f"CSV row {len(rows) + 2} has the wrong number of columns"
                 )
-            rows.append(dict(zip(headers, (v.strip() for v in values))))
+            row = dict(zip(headers, (v.strip() for v in values)))
+            if variable_members:
+                row[MEMBER_EMAILS] = [e.strip() for e in members[2::3] if e.strip()]
+            rows.append(row)
             if len(rows) > MAX_ROWS:
                 raise HTTPException(422, "CSV exceeds 2000 projects")
         return headers, rows
@@ -201,6 +215,14 @@ def preview(event_id, body, state):
         v.group_id: v
         for v in db.session.query(ChallengeVote).filter_by(event_id=event_id)
     }
+    groups_by_email = defaultdict(set)
+    for email, group_id in (
+        db.session.query(User.email, HackerGroupUser.group_id)
+        .join(HackerGroupUser, HackerGroupUser.hacker_id == User.id)
+        .join(HackerGroup, HackerGroup.id == HackerGroupUser.group_id)
+        .filter(HackerGroup.event_id == event_id, User.email.isnot(None))
+    ):
+        groups_by_email[email.strip().casefold()].add(group_id)
     existing = list(db.session.query(DevpostProject).filter_by(event_id=event_id))
     by_url = {p.url: p for p in existing}
     by_team = {p.group_id: p for p in existing}
@@ -306,6 +328,22 @@ def preview(event_id, body, state):
             if group and group.id != linked.group_id:
                 item["errors"].append("Project is already linked to a different team")
             group = groups.get(linked.group_id)
+        if not group and not linked:
+            emails = {
+                e.casefold()
+                for e in [get("email"), *source_row.get(MEMBER_EMAILS, [])]
+                if e
+            }
+            found = set().union(*(groups_by_email.get(e, set()) for e in emails))
+            if len(found) == 1:
+                group = groups[found.pop()]
+                item["warnings"].append(
+                    "Team found by participant email; check it before importing"
+                )
+            elif found:
+                item["warnings"].append(
+                    "Participant emails belong to several teams; assign it manually"
+                )
         if group and group.id in by_team and by_team[group.id].url != item.get("url"):
             group = None
         item.update(
@@ -319,7 +357,9 @@ def preview(event_id, body, state):
         matches = [
             c
             for c in challenges
-            if chosen == c["id"] or chosen.casefold() == c["title"].casefold()
+            if chosen == c["id"]
+            or chosen.casefold() == c["title"].casefold()
+            or chosen.casefold() == c.get("company", "").casefold()
         ]
         if len(matches) == 1:
             item["challenge"] = matches[0]["id"]
@@ -329,8 +369,11 @@ def preview(event_id, body, state):
         if mlh not in {"", "yes", "true", "1", "sí", "si", "no", "false", "0"}:
             item["errors"].append("MLH must be yes/no, true/false, or 1/0")
         item["mlh"] = mlh in {"yes", "true", "1", "sí", "si"}
-        if not columns["mlh"] and group and group.id in choices:
-            item["mlh"] = choices[group.id].mlh
+        if not columns["mlh"]:
+            # Devpost lists MLH sponsor prizes as "[MLH] Best Use of …".
+            item["mlh"] = "[mlh]" in get("prizes").casefold() or bool(
+                group and group.id in choices and choices[group.id].mlh
+            )
         if item["mlh"] and "mlh" not in rooms:
             item["errors"].append("Configure the MLH room first")
         if group:
