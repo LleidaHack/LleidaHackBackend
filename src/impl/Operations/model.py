@@ -205,6 +205,7 @@ class ChallengeVote(BaseModel):
     ribo_prize: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false"
     )
+    mlh: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     version: Mapped[int] = mapped_column(Integer, default=1)
     __table_args__ = (UniqueConstraint("event_id", "group_id"),)
 

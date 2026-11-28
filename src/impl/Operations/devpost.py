@@ -329,6 +329,8 @@ def preview(event_id, body, state):
         if mlh not in {"", "yes", "true", "1", "sí", "si", "no", "false", "0"}:
             item["errors"].append("MLH must be yes/no, true/false, or 1/0")
         item["mlh"] = mlh in {"yes", "true", "1", "sí", "si"}
+        if not columns["mlh"] and group and group.id in choices:
+            item["mlh"] = choices[group.id].mlh
         if item["mlh"] and "mlh" not in rooms:
             item["errors"].append("Configure the MLH room first")
         if group:
