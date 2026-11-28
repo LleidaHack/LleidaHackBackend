@@ -34,3 +34,11 @@ All endpoints require a current admin/superadmin role. An event lock serializes 
 ## Validation scope
 
 Automated integration coverage uses the isolated PostgreSQL test database for CSV parsing, draft exclusion, custom mappings, duplicate/foreign/invalid rows, permissions, atomic rejection, replay, stale preview, preserved turns, audit and scheduler handoff. Use a real organizer export to confirm its headers and status values before the event.
+
+## Devpost organizer report
+
+The organizer "report" export is accepted as is: `Submission Url`, `Project Title`, `Project Status`, `Team`, `Repte`, `Submitter Email`, `Opt-In Prizes` and the variable `Team Member N` columns are detected automatically.
+
+- **Team**: the HackEPS team code links the project. When the code is missing or wrong, the submitter's and members' emails are matched against current HackEPS team members; a single matching team is linked with a warning to review, several teams leave the row pending. Emails are never returned in the preview.
+- **Challenge**: the value may be the challenge ID, its title, or its company name (e.g. `La Paeria`).
+- **MLH**: without an MLH column, a team gets an MLH turn when `Opt-In Prizes` contains an `[MLH]` prize or the team ticked MLH in its challenge choice.

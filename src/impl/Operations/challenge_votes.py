@@ -25,6 +25,7 @@ class ChallengeControls(BaseModel):
 
 class TeamChoice(BaseModel):
     ribo_prize: bool | None = None
+    mlh: bool | None = None
     challenge: str = Field(min_length=1, max_length=80)
     version: int = Field(ge=0)
 
@@ -71,6 +72,7 @@ def team_snapshot(event_id, group_id, state):
         if vote and ops.challenges_released(state.config)
         else None,
         "ribo_prize": bool(vote and vote.ribo_prize),
+        "mlh": bool(vote and vote.mlh),
         "version": vote.version if vote else 0,
     }
 
@@ -145,11 +147,19 @@ def choose(
     before = vote.challenge if vote else None
     previous_prize = bool(vote and vote.ribo_prize)
     prize = previous_prize if body.ribo_prize is None else body.ribo_prize
-    if vote and before == body.challenge and prize == previous_prize:
+    previous_mlh = bool(vote and vote.mlh)
+    mlh = previous_mlh if body.mlh is None else body.mlh
+    if (
+        vote
+        and before == body.challenge
+        and prize == previous_prize
+        and mlh == previous_mlh
+    ):
         return team_snapshot(event_id, group_id, state)
     ribo.sync_choice(state, group_id, prize)
     if vote:
         vote.ribo_prize = prize
+        vote.mlh = mlh
         vote.challenge = body.challenge
         vote.version += 1
     else:
@@ -158,6 +168,7 @@ def choose(
             group_id=group_id,
             challenge=body.challenge,
             ribo_prize=prize,
+            mlh=mlh,
         )
         db.session.add(vote)
     ops.audit(
@@ -170,6 +181,8 @@ def choose(
             "after": body.challenge,
             "ribo_prize": prize,
             "previous_ribo_prize": previous_prize,
+            "mlh": mlh,
+            "previous_mlh": previous_mlh,
         },
     )
     db.session.flush()
@@ -196,12 +209,14 @@ def results(event_id: int, token: BaseToken = Depends(JWTBearer())):
             "group_id": g.id,
             "team": g.name,
             "challenge": votes[g.id].challenge if g.id in votes else None,
+            "mlh": bool(g.id in votes and votes[g.id].mlh),
         }
         for g in teams
     ]
     result = {
         "total_teams": len(teams),
         "voted": sum(r["challenge"] is not None for r in rows),
+        "mlh": sum(r["mlh"] for r in rows),
         "teams": rows,
         "challenges": [
             {

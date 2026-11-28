@@ -98,7 +98,9 @@ Management uses `PUT /v1/operations/{event_id}/challenge-controls` with the even
 
 Current group members use GET/PUT `/v1/operations/{event_id}/teams/{group_id}/challenge-vote`. PUT carries a challenge ID and the current team choice version (0 initially). The event lock serializes votes and management changes; the group relation is checked server-side. Outsiders, former members, hidden challenges, closed votes and stale versions are rejected. A database constraint allows one row per team. Changes increment the vote version and create a `challenge.vote` audit with actor and previous/new challenge. No points, submissions or judging turns are created.
 
-GET `/v1/operations/{event_id}/challenge-votes` is restricted to management and returns per-challenge counts and per-team choices. Publication controls create `challenge.controls` audit entries. Hiding or closing retains existing choices. An imported Devpost submission does not silently replace the team's preliminary choice.
+PUT also accepts optional `mlh` (team also takes the MLH challenge) and `ribo_prize` booleans; omitting either keeps the stored value, so older clients do not clear it. MLH is never a selectable main challenge. Migration `20261128_team_mlh` adds `event_challenge_vote.mlh` (additive, default false). When a Devpost import has no MLH column, each team's `mlh` choice decides whether it gets an MLH turn (room `mlh` must exist).
+
+GET `/v1/operations/{event_id}/challenge-votes` is restricted to management and returns per-challenge counts, per-team choices with `mlh`, and the total `mlh` count. Publication controls create `challenge.controls` audit entries. Hiding or closing retains existing choices. An imported Devpost submission does not silently replace the team's preliminary choice.
 
 ## Manual YouTube broadcast
 
