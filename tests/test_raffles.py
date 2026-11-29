@@ -31,6 +31,17 @@ def test_raffle_lifecycle(client, create_user):
         "anna@example.org",
         "segona@example.org",
     }
+    listed = client.get(raffle + "/entries", headers=admin)
+    assert listed.status_code == 200
+    assert [e["email"] for e in listed.json()] == [
+        "anna@example.org",
+        "segona@example.org",
+    ]
+    assert {e["winner_position"] for e in listed.json()} == {1, 2}
+    assert listed.json()[0]["city"] == "Lleida"
+    assert client.get(raffle + "/entries").status_code == 401
+    assert client.get(raffle + "/entries", headers=hacker).status_code == 403
+    assert client.get(path + "/999999/entries", headers=admin).status_code == 404
     assert draw(1).status_code == 409
     assert client.post(raffle + "/entries", json=entry).status_code == 409
     assert client.get(path).json()[0].keys() == {"id", "name", "theme", "drawn_at"}

@@ -106,7 +106,7 @@ def enter(raffle_id: int, entry: Entry):
 def manage():
     rows = db.session.execute(
         text("""
-        SELECT r.id, r.name, r.drawn_at, count(e.id) AS entries,
+        SELECT r.id, r.name, r.theme, r.drawn_at, count(e.id) AS entries,
                coalesce(json_agg(json_build_object(
                    'name', e.name, 'email', e.email, 'phone', e.phone
                ) ORDER BY e.winner_position)
@@ -114,6 +114,27 @@ def manage():
         FROM raffle r LEFT JOIN raffle_entry e ON e.raffle_id=r.id
         GROUP BY r.id ORDER BY r.id DESC
     """)
+    )
+    return [dict(row) for row in rows.mappings()]
+
+
+@router.get("/{raffle_id}/entries", dependencies=[Depends(manager)])
+def entries(raffle_id: int):
+    """Everyone registered in one raffle, in sign-up order."""
+    if (
+        db.session.execute(
+            text("SELECT 1 FROM raffle WHERE id=:id"), {"id": raffle_id}
+        ).first()
+        is None
+    ):
+        raise HTTPException(404, "Sorteig inexistent.")
+    rows = db.session.execute(
+        text("""
+        SELECT id, name, email, phone, postal_code, city, winner_position,
+               accepted_terms_version, terms_accepted_at
+        FROM raffle_entry WHERE raffle_id=:id ORDER BY id
+    """),
+        {"id": raffle_id},
     )
     return [dict(row) for row in rows.mappings()]
 
