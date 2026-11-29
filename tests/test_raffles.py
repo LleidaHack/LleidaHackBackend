@@ -124,3 +124,84 @@ def test_jca_requires_explicit_acceptance(client, engine):
             ).scalar_one()
             == advertised
         )
+
+
+def test_notify_emails_every_winner(client, create_user, monkeypatch):
+    from types import SimpleNamespace
+
+    from src.impl.Mail.client import MailClient
+
+    created, sent = [], []
+    monkeypatch.setattr(
+        MailClient,
+        "get_template_by_name",
+        lambda self, name: SimpleNamespace(id=77) if name == "raffle_winner" else None,
+    )
+
+    def create(self, mail):
+        created.append(mail)
+        return SimpleNamespace(id=len(created))
+
+    def send(self, mail_id):
+        if created[mail_id - 1].receiver_mail == "falla@example.org":
+            return SimpleNamespace(status_code=500)
+        sent.append(mail_id)
+        return SimpleNamespace(status_code=200)
+
+    monkeypatch.setattr(MailClient, "create_mail", create)
+    monkeypatch.setattr(MailClient, "send_mail_by_id", send)
+    admin = create_user("admin").headers
+    raffle_id = client.post(
+        "/v1/raffles", json={"name": "Sorteig, JCA"}, headers=admin
+    ).json()["id"]
+    path = f"/v1/raffles/{raffle_id}"
+    for name, email in [
+        ("Anna, Garcia <b>", "anna@example.org"),
+        ("Pere", "falla@example.org"),
+        ("Laia", "laia@example.org"),
+    ]:
+        entry = {
+            "name": name,
+            "email": email,
+            "phone": "600000000",
+            "postal_code": "25001",
+            "city": "Lleida",
+        }
+        assert client.post(path + "/entries", json=entry).status_code == 201
+    message = {"message": "Passa per l'estand, a la planta 1.\nPorta el DNI <ok>"}
+    assert client.post(path + "/notify", json=message, headers=admin).status_code == 409
+    assert (
+        client.post(path + "/draw", json={"count": 2}, headers=admin).status_code == 200
+    )
+    assert client.post(path + "/notify", json=message).status_code == 401
+    assert (
+        client.post(
+            path + "/notify", json={"message": "curt"}, headers=admin
+        ).status_code
+        == 422
+    )
+    result = client.post(path + "/notify", json=message, headers=admin)
+    assert result.status_code == 200
+    winners = {
+        e["email"]
+        for e in client.get(path + "/entries", headers=admin).json()
+        if e["winner_position"]
+    }
+    body = result.json()
+    assert set(body["sent"]) | set(body["failed"]) == winners
+    assert body["failed"] == (
+        ["falla@example.org"] if "falla@example.org" in winners else []
+    )
+    assert {m.receiver_mail for m in created} == winners
+    for mail in created:
+        assert mail.template_id == 77
+        assert mail.subject == "Has guanyat el Sorteig, JCA!"
+        name, raffle, rest = mail.fields.split(",", 2)
+        assert "," not in name and "<" not in name
+        assert raffle == "Sorteig JCA"
+        assert rest == (
+            "Passa per l&#x27;estand, a la planta 1.<br>Porta el DNI &lt;ok&gt;"
+        )
+
+    monkeypatch.setattr(MailClient, "get_template_by_name", lambda self, name: None)
+    assert client.post(path + "/notify", json=message, headers=admin).status_code == 503
