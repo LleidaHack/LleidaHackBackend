@@ -96,3 +96,20 @@ def test_jca_requires_explicit_acceptance(client, engine):
         ).one()
         assert version == "jca-hackeps-2026-v1"
         assert accepted is not None
+
+    second = entry | {"email": "updated@example.org", "accepted_terms": True}
+    advertised = client.get("/v1/raffles").json()[0]["terms_version"]
+    assert advertised == "jca-hackeps-2026-v2"
+    assert (
+        client.post(path, json=second | {"terms_version": advertised}).status_code
+        == 201
+    )
+    with engine.connect() as connection:
+        assert (
+            connection.execute(
+                text(
+                    "SELECT accepted_terms_version FROM raffle_entry WHERE email='updated@example.org'"
+                )
+            ).scalar_one()
+            == advertised
+        )
