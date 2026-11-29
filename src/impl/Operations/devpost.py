@@ -381,9 +381,8 @@ def preview(event_id, body, state):
             item["queue_action"] = "preserve" if team_turns else "create"
             vote = choices.get(group.id)
             item["ribo_prize"] = bool(vote and vote.ribo_prize)
-            item["add_ribo_turn"] = item["ribo_prize"] and not any(
-                p.track == ribo.ROOM_ID for p in team_turns
-            )
+            # Prize turns are created only when a company nominates the team.
+            item["add_ribo_turn"] = False
             if team_turns:
                 item["warnings"].append(
                     "Existing turns and manual adjustments will be preserved"

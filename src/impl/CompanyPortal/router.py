@@ -6,7 +6,7 @@ import os
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -299,7 +299,13 @@ def snapshot(event_id: int, user=Depends(account)):
         .order_by(Presentation.position, Presentation.id)
         .all()
     )
+    from src.impl.Operations import ribo
+    from src.impl.Operations.judging import estimated_times
+
+    estimates = estimated_times(turns, config)
     return {
+        "ribo_candidate_id": ribo.candidates(config).get(grant.id),
+        "can_nominate_ribo": ribo.ROOM_ID not in grant.rooms,
         "mode": mode,
         "company": db.session.get(Company, user.company_id).name,
         "server_time": now(),
@@ -343,7 +349,7 @@ def snapshot(event_id: int, user=Depends(account)):
                 "version": p.version,
                 "duration_seconds": p.duration_seconds,
                 "started_at": p.started_at,
-                "scheduled_at": p.scheduled_at,
+                "scheduled_at": estimates.get(p.id, p.scheduled_at),
             }
             for p in turns
         ],
@@ -555,7 +561,7 @@ def revoke(event_id: int, company_id: int, token=Depends(JWTBearer())):
 
 
 class PresentationAction(Input):
-    action: Literal["start", "extend", "finish"]
+    action: Literal["start", "extend", "finish", "absent"]
     version: int = Field(ge=0)
     operation_id: UUID
 
@@ -602,14 +608,17 @@ def presentation_action(
         return previous.result
     if p.version != body.version:
         raise HTTPException(409, "Presentation changed; refresh first")
-    if p.state != "presenting":
+    if body.action == "absent":
+        if p.state not in {"waiting", "called", "postponed"}:
+            raise HTTPException(409, "Only a team that has not entered can be absent")
+    elif p.state != "presenting":
         raise HTTPException(
             409, "Scan the team into the room before controlling its presentation"
         )
     room = next((r for r in row.config.get("rooms", []) if r["id"] == p.room), None)
     if not room:
         raise HTTPException(409, "Presentation room is no longer configured")
-    if body.action != "finish" and (
+    if body.action in {"start", "extend"} and (
         room.get("paused")
         or not challenges_released(row.config)
         or effective_phase(row.config) != "judging"
@@ -630,6 +639,12 @@ def presentation_action(
             raise HTTPException(422, "Presentation duration cannot exceed one hour")
         p.duration_seconds += 60
         p.version += 1
+    elif body.action == "absent":
+        judging.transition(p, "absent", changes)
+        next_team = judging.refresh_queue(
+            event_id, p.room, row.config, judging.room_turns(event_id), changes
+        )
+        judging.announce_called(row, changes)
     else:
         next_team = judging.finish_presentation(event_id, p, row, changes)
     row.version += 1
@@ -658,9 +673,64 @@ def presentation_action(
         )
     )
     db.session.commit()
-    if body.action == "finish":
+    if body.action in {"finish", "absent"}:
         broadcast_alerts(event_id)
     return result
+
+
+class RiboCandidateInput(Input):
+    group_id: int | None = Field(default=None, gt=0)
+
+
+@router.put("/events/{event_id}/ribo-candidate")
+def ribo_candidate(event_id: int, body: RiboCandidateInput, user=Depends(account)):
+    """A company nominates one prize entrant from its rooms for the Ribó demo.
+
+    It can be chosen or changed at any time, without waiting for every entrant,
+    as long as the previous candidate has not started its demo.
+    """
+    from src.impl.Operations import judging, ribo
+    from src.impl.Operations.realtime import broadcast_alerts
+    from src.impl.Operations.service import ribo_teams
+
+    _, row = state(event_id, lock=True)
+    if portal_mode(row.config) != "real":
+        raise HTTPException(409, "Judging is not open")
+    grant = grant_for(event_id, user, lock=True)
+    if ribo.ROOM_ID in grant.rooms:
+        raise HTTPException(409, "The Josep Maria Ribó jury does not nominate")
+    if body.group_id is not None:
+        ensure_project(grant, body.group_id)
+        if body.group_id not in ribo_teams(event_id):
+            raise HTTPException(
+                422, "Team is not entered in the Josep Maria Ribó prize"
+            )
+    previous = ribo.candidates(row.config).get(grant.id)
+    changes = []
+    if ribo.nominate(row, grant.id, body.group_id):
+        judging.refresh_queue(
+            event_id, ribo.ROOM_ID, row.config, judging.room_turns(event_id), changes
+        )
+        judging.announce_called(row, changes)
+        db.session.add(
+            OperationAudit(
+                event_id=event_id,
+                actor_id=None,
+                action="company.ribo_candidate",
+                outcome="success",
+                operation_id=str(uuid4()),
+                details={
+                    "company_id": user.company_id,
+                    "before": previous,
+                    "after": body.group_id,
+                    "transitions": changes,
+                },
+            )
+        )
+    db.session.commit()
+    if changes:
+        broadcast_alerts(event_id)
+    return {"ribo_candidate_id": body.group_id}
 
 
 class FinalizeInput(Input):

@@ -29,11 +29,14 @@ def transition(p, state, changes):
 def available(p, turns, config, for_start=False):
     now = datetime.now(UTC)
     travel = timedelta(minutes=config.get("travel_minutes", 5))
+    # Being called elsewhere only reserves the team while it is not in a room:
+    # a team scanned into another room is simply moved back to that queue.
+    busy = {"presenting"} if for_start else {"called", "presenting"}
     return not any(
         q.group_id == p.group_id
         and q.room != p.room
         and (
-            q.state in {"called", "presenting"}
+            q.state in busy
             or (
                 for_start
                 and q.completed_at is not None
@@ -183,6 +186,15 @@ def start_presentation(event_id, user_id, room_id, config, log):
                 409, "A Josep Maria Ribó prize team is waiting in this room"
             )
     changes = []
+    # Whoever was called but did not arrive goes back to the queue: another
+    # team in this room, or this team's call in a different room.
+    for q in turns:
+        if (
+            q.id != current.id
+            and q.state == "called"
+            and (q.room == room_id or q.group_id == current.group_id)
+        ):
+            transition(q, "waiting", changes)
     transition(current, "presenting", changes)
     current.started_at = None
     current.completed_at = None
@@ -200,3 +212,36 @@ def start_presentation(event_id, user_id, room_id, config, log):
         "presentation_id": current.id,
         "timer_started": False,
     }
+
+
+def estimated_times(turns, config, now=None):
+    """Expected start per open turn: queues slip while a room waits for its team.
+
+    Rooms advance in queue order from the current presentation's expected end
+    (or now), never earlier than the generated schedule.
+    """
+    now = now or datetime.now(UTC)
+    slot = timedelta(minutes=config.get("slot_minutes", 10))
+    order = {"presenting": 0, "called": 1}
+    by_room = {}
+    for p in turns:
+        by_room.setdefault(p.room, []).append(p)
+    result = {}
+    for room_turns_ in by_room.values():
+        cursor = now
+        for p in sorted(
+            room_turns_, key=lambda p: (order.get(p.state, 2), p.position, p.id)
+        ):
+            if p.state == "presenting":
+                end = (
+                    p.started_at + timedelta(seconds=p.duration_seconds or 300)
+                    if p.started_at
+                    else now + slot
+                )
+                cursor = max(cursor, end)
+                result[p.id] = p.started_at or now
+            elif p.state in {"waiting", "called", "postponed"}:
+                start = max(cursor, p.scheduled_at) if p.scheduled_at else cursor
+                result[p.id] = start
+                cursor = start + slot
+    return result
