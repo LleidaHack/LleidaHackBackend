@@ -4,7 +4,7 @@ from secrets import SystemRandom
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi_sqlalchemy import db
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 from sqlalchemy import text
 
 from src.utils.access import require_management
@@ -24,6 +24,7 @@ class Entry(BaseModel):
     email: str = Field(max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
     phone: str = Field(pattern=r"^\+?[0-9]{9,15}$")
     postal_code: str = Field(pattern=r"^[0-9]{5}$")
+    accepted_terms: StrictBool = False
     city: str | None = Field(default=None, min_length=1, max_length=100)
 
     @field_validator("phone", mode="before")
@@ -66,16 +67,24 @@ def enter(raffle_id: int, entry: Entry):
     city = "" if raffle.theme == "coffee" else entry.city
     if city is None:
         raise HTTPException(422, "Has de seleccionar una ciutat.")
+    terms_version = None
+    if raffle.theme == "cinema":
+        if not entry.accepted_terms:
+            raise HTTPException(422, "Has d’acceptar les bases del sorteig JCA.")
+        terms_version = "jca-hackeps-2026-v1"
     # Identical replies also avoid disclosing whether an email has registered.
     db.session.execute(
         text("""
-        INSERT INTO raffle_entry (raffle_id, name, email, phone, postal_code, city)
-        VALUES (:id, :name, :email, :phone, :postal_code, :city)
+        INSERT INTO raffle_entry (raffle_id, name, email, phone, postal_code, city,
+                                 accepted_terms_version, terms_accepted_at)
+        VALUES (:id, :name, :email, :phone, :postal_code, :city, :version,
+                CASE WHEN CAST(:version AS text) IS NOT NULL THEN now() END)
         ON CONFLICT (raffle_id, email) DO NOTHING
     """),
         {
             **entry.model_dump(),
             "city": city,
+            "version": terms_version,
             "id": raffle_id,
             "email": entry.email.lower(),
         },

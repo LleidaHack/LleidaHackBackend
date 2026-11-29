@@ -68,3 +68,31 @@ def test_only_coffee_omits_city(client, engine):
         assert connection.execute(
             text("SELECT city FROM raffle_entry")
         ).scalars().all() == ["", ""]
+
+
+def test_jca_requires_explicit_acceptance(client, engine):
+    from sqlalchemy import text
+
+    with engine.begin() as connection:
+        raffle_id = connection.execute(
+            text(
+                "INSERT INTO raffle (name, theme) VALUES ('JCA', 'cinema') RETURNING id"
+            )
+        ).scalar_one()
+    path = f"/v1/raffles/{raffle_id}/entries"
+    entry = {
+        "name": "Prova JCA",
+        "email": "jca@example.org",
+        "phone": "600000000",
+        "postal_code": "25001",
+        "city": "Lleida",
+    }
+    for extra in ({}, {"accepted_terms": False}, {"accepted_terms": "yes"}):
+        assert client.post(path, json=entry | extra).status_code == 422
+    assert client.post(path, json=entry | {"accepted_terms": True}).status_code == 201
+    with engine.connect() as connection:
+        version, accepted = connection.execute(
+            text("SELECT accepted_terms_version, terms_accepted_at FROM raffle_entry")
+        ).one()
+        assert version == "jca-hackeps-2026-v1"
+        assert accepted is not None
