@@ -1,6 +1,7 @@
 """Public registration and management of HackEPS raffles."""
 
 from secrets import SystemRandom
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi_sqlalchemy import db
@@ -25,6 +26,9 @@ class Entry(BaseModel):
     phone: str = Field(pattern=r"^\+?[0-9]{9,15}$")
     postal_code: str = Field(pattern=r"^[0-9]{5}$")
     accepted_terms: StrictBool = False
+    terms_version: Literal["jca-hackeps-2026-v1", "jca-hackeps-2026-v2"] = (
+        "jca-hackeps-2026-v1"
+    )
     city: str | None = Field(default=None, min_length=1, max_length=100)
 
     @field_validator("phone", mode="before")
@@ -58,7 +62,12 @@ def catalogue():
     rows = db.session.execute(
         text("SELECT id, name, theme, drawn_at FROM raffle ORDER BY id")
     )
-    return [dict(row) for row in rows.mappings()]
+    return [
+        dict(row, terms_version="jca-hackeps-2026-v2")
+        if row["theme"] == "cinema"
+        else dict(row)
+        for row in rows.mappings()
+    ]
 
 
 @router.post("/{raffle_id}/entries", status_code=201)
@@ -71,7 +80,7 @@ def enter(raffle_id: int, entry: Entry):
     if raffle.theme == "cinema":
         if not entry.accepted_terms:
             raise HTTPException(422, "Has d’acceptar les bases del sorteig JCA.")
-        terms_version = "jca-hackeps-2026-v1"
+        terms_version = entry.terms_version
     # Identical replies also avoid disclosing whether an email has registered.
     db.session.execute(
         text("""
