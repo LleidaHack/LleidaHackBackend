@@ -394,7 +394,9 @@ def test_devpost_export_and_team_prize_in_company_portal(client, setup_import, e
     writer.writerow(["Draft", "", "Draft", "", "", "", "", "", 0, ""])
     response, _, plan = commit(client, admin, base, {"csv_text": stream.getvalue()})
     assert response.status_code == 200 and plan["count"] == 1
-    assert response.json()["created_turns"] == 2
+    # Prize entrants present first in their company room; the Ribó demo turn
+    # only appears once a company nominates them.
+    assert response.json()["created_turns"] == 1
     assert (
         commit(client, admin, base, {"csv_text": stream.getvalue()})[0].json()[
             "created_turns"
@@ -402,8 +404,7 @@ def test_devpost_export_and_team_prize_in_company_portal(client, setup_import, e
         == 0
     )
     schedule = client.post(base + "/schedule", headers=admin.headers).json()
-    assert {p["room"] for p in schedule["presentations"]} == {"c1", "josep-maria-ribo"}
-    assert len({p["scheduled_at"] for p in schedule["presentations"]}) == 2
+    assert {p["room"] for p in schedule["presentations"]} == {"c1"}
     with Session(engine) as session:
         company = Company(name="Test company")
         session.add(company)

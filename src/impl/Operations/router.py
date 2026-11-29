@@ -192,8 +192,8 @@ def update_config(
     if ops.effective_phase(config) != ops.effective_phase(before):
         config["company_demo_phase"] = None
         config["company_demo"] = False
-    for key in ("meal_rounds", "alerts"):
-        config[key] = before.get(key, {} if key == "meal_rounds" else [])
+    for key in ("meal_rounds", "alerts", "ribo_candidates"):
+        config[key] = before.get(key, [] if key == "alerts" else {})
     row.config = config
     row.version += 1
     ops.audit(
@@ -472,12 +472,11 @@ def enroll_team(
     if any(p.state not in {"waiting", "postponed"} for p in existing):
         raise HTTPException(409, "Presentations have started; use the room controls")
     for p in existing:
-        db.session.delete(p)
+        # A nominated candidate keeps its Josep Maria Ribó demo turn.
+        if p.track != ribo.ROOM_ID:
+            db.session.delete(p)
     db.session.flush()
     tracks = [body.challenge] + (["mlh"] if body.mlh else [])
-    if group_id in ops.ribo_teams(event_id):
-        ribo.ensure_room(row)
-        tracks.append(ribo.ROOM_ID)
     for track in tracks:
         db.session.add(
             Presentation(event_id=event_id, group_id=group_id, room=track, track=track)

@@ -105,3 +105,11 @@ GET `/v1/operations/{event_id}/challenge-votes` is restricted to management and 
 ## Manual YouTube broadcast
 
 Comunicació → Live accepts a YouTube video URL and a **Mostrar retransmissió** switch. Save to publish or hide the embedded player. The switch defaults to false and requires a valid YouTube video link when enabled. Organizers must disable it after the stream ends; no automatic live-status detection or Google API key is involved. Live starts playback muted, subject to browser policy. Deploy the backend configuration update before the clients; the JSON configuration requires no database migration.
+
+## Judging day: Josep Maria Ribó candidates, late teams and live estimates
+
+- Teams that opt into the Josep Maria Ribó prize present first in their company room. Importing Devpost or enrolling a team no longer creates a prize-room turn.
+- In the company portal each company nominates **one** candidate among the prize entrants in its rooms (`PUT /v1/company-portal/events/{event}/ribo-candidate`, `group_id` or `null`). It can be chosen or changed at any time, without waiting for every entrant. Nominating creates the candidate's turn in the `josep-maria-ribo` room and refreshes the queues; changing it removes the previous candidate's turn unless that demo already started (409). The Ribó jury account (with the prize room) cannot nominate. Nominations live in `config.ribo_candidates` and survive configuration saves; a team that leaves the prize loses its nomination.
+- When a team is scanned into a room, any team that was called there but had not arrived goes back to the queue, and the scanned team's own calls in other rooms are released. Only teams presenting elsewhere (or still travelling) are blocked.
+- Companies can mark a team that never arrived as absent (`absent` action on a waiting/called turn), which calls the next team and lets them close the evaluation.
+- During judging, public/portal presentation times are live estimates: each room advances from the current presentation's expected end (or now), in queue order, never earlier than the generated schedule. `GET /manage` keeps the stored `scheduled_at` and adds `estimated_at`.

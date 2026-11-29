@@ -765,7 +765,9 @@ def snapshot(event_id, private=False):
                 event_id=event_id
             )
         )
-        for p in (
+        from src.impl.Operations.judging import estimated_times
+
+        turns = (
             db.session.query(Presentation)
             .filter_by(event_id=event_id)
             .order_by(
@@ -778,11 +780,25 @@ def snapshot(event_id, private=False):
                 Presentation.position,
                 Presentation.id,
             )
-        ):
+            .all()
+        )
+        estimates = (
+            estimated_times(turns, row.config, now)
+            if effective_phase(row.config, now) == "judging"
+            else {}
+        )
+        for p in turns:
             team = team_names.get(p.group_id)
             if team is None:
                 team = db.session.get(HackerGroup, p.group_id).name
-            data["presentations"].append({**p.to_dict(), "team": team})
+            item = {**p.to_dict(), "team": team}
+            estimate = estimates.get(p.id)
+            if private:
+                item["estimated_at"] = estimate or p.scheduled_at
+            elif estimate:
+                # Participants and screens see the live estimate, not the plan.
+                item["scheduled_at"] = estimate
+            data["presentations"].append(item)
     if private:
         data["meals"] = [
             m.to_dict() for m in db.session.query(Meal).filter_by(event_id=event_id)
