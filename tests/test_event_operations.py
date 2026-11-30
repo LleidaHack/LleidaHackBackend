@@ -764,3 +764,67 @@ def test_participant_list_reports_event_coin_balance(
         f"/v1/event/{event}/hackers_participants_list", headers=admin.headers
     ).json()["participants"]
     assert next(p for p in rows if p["id"] == user.id)["lleidacoins"] == 25
+
+
+def test_participant_history_scopes_attendance_and_legacy_meals(
+    client, create_user, create_event, accept, engine
+):
+    from sqlalchemy.orm import Session
+    from src.impl.Meal.model import Meal, HackerMeal
+    from src.impl.Operations.model import ScanRecord
+
+    organizer, hacker, event, code, meal = prepare(
+        client, create_user, create_event, accept, engine
+    )
+    other = create_event([hacker])
+    outsider = create_user()
+    url = f"/v1/operations/{event}/participants/{hacker.id}/history"
+    assert client.get(url, headers=hacker.headers).status_code == 403
+    assert (
+        client.get(
+            f"/v1/operations/{event}/participants/{outsider.id}/history",
+            headers=organizer.headers,
+        ).status_code
+        == 404
+    )
+    scan = client.post(
+        f"/v1/operations/{event}/scan",
+        headers=organizer.headers,
+        json={
+            "operation_id": str(uuid4()),
+            "kind": "meal",
+            "code": code,
+            "target": str(meal),
+            "round": 1,
+        },
+    )
+    assert scan.status_code == 200, scan.text
+    with Session(engine) as session:
+        for event_id, name in [(event, "Breakfast"), (other, "Other dinner")]:
+            legacy = Meal(event_id=event_id, name=name, description="")
+            session.add(legacy)
+            session.flush()
+            session.add(HackerMeal(user_id=hacker.id, meal_id=legacy.id))
+        for target, voided in [("workshop", False), ("cancelled", True)]:
+            session.add(
+                ScanRecord(
+                    event_id=event,
+                    user_id=hacker.id,
+                    kind="activity",
+                    target=target,
+                    round=1,
+                    voided=voided,
+                )
+            )
+        session.commit()
+    response = client.get(url, headers=organizer.headers)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["checked_in"] and data["checked_in_at"]
+    assert sorted(entry["label"] for entry in data["entries"]) == [
+        "Breakfast",
+        "Dinner",
+        "workshop",
+    ]
+    dinner = next(entry for entry in data["entries"] if entry["label"] == "Dinner")
+    assert dinner["round"] == 1 and dinner["at"]
