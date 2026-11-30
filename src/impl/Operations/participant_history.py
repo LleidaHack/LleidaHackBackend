@@ -1,6 +1,12 @@
 from fastapi import HTTPException
 
-from src.impl.Event.model import HackerParticipation, HackerRegistration
+from sqlalchemy import and_, or_
+
+from src.impl.Event.model import (
+    EventTicketDelivery,
+    HackerParticipation,
+    HackerRegistration,
+)
 from src.impl.Meal.model import HackerMeal, Meal
 from src.impl.Operations.model import (
     CoinMovement,
@@ -8,12 +14,70 @@ from src.impl.Operations.model import (
     OperationAudit,
     ScanRecord,
 )
+from src.impl.User.model import User
 from src.impl.Voucher.model import Voucher
+from src.utils.event_tickets import STAFF_ROLES
+
+
+def event_staff_query(session, event_id):
+    # A staff account alone does not associate a person with this edition.
+    scanned = (
+        session.query(ScanRecord.id)
+        .filter(
+            ScanRecord.event_id == event_id,
+            ScanRecord.user_id == User.id,
+            ScanRecord.voided.is_(False),
+        )
+        .exists()
+    )
+    return (
+        session.query(
+            User.id,
+            User.name,
+            User.access_role.label("role"),
+            EventTicketDelivery.ticket_sent_at,
+            Voucher.id.is_not(None).label("checked_in"),
+        )
+        .outerjoin(
+            EventTicketDelivery,
+            and_(
+                EventTicketDelivery.event_id == event_id,
+                EventTicketDelivery.user_id == User.id,
+            ),
+        )
+        .outerjoin(
+            Voucher,
+            and_(
+                Voucher.event_id == event_id,
+                Voucher.hacker_id == User.id,
+                Voucher.revoked.is_(False),
+            ),
+        )
+        .filter(
+            User.access_role.in_(STAFF_ROLES),
+            User.is_deleted.is_(False),
+            or_(
+                EventTicketDelivery.ticket_sent_at.is_not(None),
+                Voucher.id.is_not(None),
+                scanned,
+            ),
+        )
+    )
+
+
+def event_staff(session, event_id):
+    return [
+        dict(row._mapping)
+        for row in event_staff_query(session, event_id).order_by(User.name, User.id)
+    ]
 
 
 def participant_history(session, event_id, user_id):
     scope = {"event_id": event_id, "user_id": user_id}
-    if not session.query(HackerRegistration.user_id).filter_by(**scope).first():
+    if (
+        not session.query(HackerRegistration.user_id).filter_by(**scope).first()
+        and not event_staff_query(session, event_id).filter(User.id == user_id).first()
+    ):
         raise HTTPException(404, "Participant not found for this event")
 
     checked_in = session.query(HackerParticipation.user_id).filter_by(**scope).first()
