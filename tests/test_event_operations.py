@@ -828,3 +828,63 @@ def test_participant_history_scopes_attendance_and_legacy_meals(
     ]
     dinner = next(entry for entry in data["entries"] if entry["label"] == "Dinner")
     assert dinner["round"] == 1 and dinner["at"]
+
+
+def test_event_staff_qr_and_history(client, create_user, create_event, engine):
+    from datetime import datetime
+    from sqlalchemy.orm import Session
+    from src.impl.Event.model import EventTicketDelivery
+    from src.impl.Operations.model import ScanRecord
+    from src.impl.Voucher.model import Voucher
+
+    superadmin = create_user(role="organizer")
+    admin = create_user(role="admin")
+    staff = create_user(role="lleidahacker")
+    outsider = create_user(role="lleidahacker")
+    hacker = create_user()
+    event, other = create_event(), create_event()
+    with Session(engine) as session:
+        for user, event_id in [(superadmin, event), (outsider, other), (hacker, event)]:
+            session.add(
+                EventTicketDelivery(
+                    event_id=event_id,
+                    user_id=user.id,
+                    ticket_sent_at=datetime(2026, 11, 29),
+                )
+            )
+        session.add(Voucher(event_id=event, hacker_id=admin.id, code=str(uuid4())))
+        session.add(
+            ScanRecord(
+                event_id=event,
+                user_id=staff.id,
+                kind="activity",
+                target="workshop",
+                round=1,
+            )
+        )
+        session.commit()
+    base = f"/v1/operations/{event}"
+    assert (
+        client.get(base + "/staff-attendance", headers=staff.headers).status_code == 403
+    )
+    response = client.get(base + "/staff-attendance", headers=admin.headers)
+    assert response.status_code == 200, response.text
+    rows = {p["id"]: p for p in response.json()}
+    assert set(rows) == {admin.id, superadmin.id, staff.id}
+    assert (
+        rows[superadmin.id]["ticket_sent_at"] and not rows[superadmin.id]["checked_in"]
+    )
+    assert rows[admin.id]["checked_in"] and not rows[admin.id]["ticket_sent_at"]
+    for user in [superadmin, admin, staff]:
+        history = client.get(
+            base + f"/participants/{user.id}/history", headers=admin.headers
+        )
+        assert history.status_code == 200, history.text
+        if user == staff:
+            assert history.json()["entries"][0]["label"] == "workshop"
+    assert (
+        client.get(
+            base + f"/participants/{outsider.id}/history", headers=admin.headers
+        ).status_code
+        == 404
+    )
