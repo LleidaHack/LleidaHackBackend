@@ -110,6 +110,16 @@ def credits_export(event_id: int, token: BaseToken = Depends(JWTBearer())):
     return credit_participants(db.session, event_id)
 
 
+@router.get("/{event_id}/participants/{user_id}/history")
+def get_participant_history(
+    event_id: int, user_id: int, token: BaseToken = Depends(JWTBearer())
+):
+    ops.require_organizer(token)
+    from src.impl.Operations.participant_history import participant_history
+
+    return participant_history(db.session, event_id, user_id)
+
+
 @router.get("/{event_id}/participants-export")
 def export_participants(event_id: int, token: BaseToken = Depends(JWTBearer())):
     ops.require_organizer(token)
